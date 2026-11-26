@@ -1,0 +1,6 @@
+*.pst
+bin/
+obj/
+artifacts/
+*.pst.work/
+*.lic
