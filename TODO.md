@@ -34,6 +34,9 @@ messaggi sintetici.
 - [ ] Qualificare una licenza .NET valida e l'esportazione commerciale.
 - [ ] Eseguire realmente CI Windows/macOS e verificare le rispettive
   distribuzioni; la sola compilazione non le qualifica.
+  La CI Windows ha segnalato un EOF nel test IMAP TLS: la fixture ora importa
+  la chiave in un contenitore utente compatibile con Schannel e rende visibili
+  gli errori inattesi del server. Attendere la conferma del nuovo run Windows.
 - [ ] Qualificare i RID ARM64 e documentare eventuali limiti nativi emersi.
 
 **Manutenzione:** mantenere SDK/runtime/librerie supportati e aggiornati.

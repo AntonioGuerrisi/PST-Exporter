@@ -20,14 +20,35 @@ internal static class ImapTests
         public int Connections { get; private set; }
         public bool ChangeGenerationOnReconnect { get; init; }
         public bool DropFirstDownload { get; init; } = true;
+        public bool AllowRejectedHandshake { get; init; }
 
         public Server()
         {
-            using var key = RSA.Create(2048);
-            var request = new CertificateRequest("CN=localhost", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-            Certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddHours(1));
+            Certificate = CreateCertificate();
             listener.Start();
             task = Serve();
+        }
+
+        private static X509Certificate2 CreateCertificate()
+        {
+            using var key = RSA.Create(2048);
+            var request = new CertificateRequest("CN=localhost", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+            var names = new SubjectAlternativeNameBuilder();
+            names.AddDnsName("localhost");
+            names.AddIpAddress(IPAddress.Loopback);
+            request.CertificateExtensions.Add(names.Build());
+            request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(
+                new OidCollection { new("1.3.6.1.5.5.7.3.1") }, false));
+            var generated = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddHours(1));
+            if (!OperatingSystem.IsWindows())
+                return generated;
+            using (generated)
+            {
+                // Schannel needs a stored key; omit EphemeralKeySet and PersistKeySet so disposal cleans it up.
+                var pfx = generated.Export(X509ContentType.Pkcs12);
+                try { return X509CertificateLoader.LoadPkcs12(pfx, null, X509KeyStorageFlags.UserKeySet); }
+                finally { CryptographicOperations.ZeroMemory(pfx); }
+            }
         }
 
         private async Task Serve()
@@ -46,8 +67,8 @@ internal static class ImapTests
                             ServerCertificate = Certificate
                         }, stop.Token);
                     }
-                    catch (System.Security.Authentication.AuthenticationException) { continue; }
-                    catch (IOException) when (!stop.IsCancellationRequested) { continue; }
+                    catch (System.Security.Authentication.AuthenticationException) when (AllowRejectedHandshake) { continue; }
+                    catch (IOException) when (AllowRejectedHandshake && !stop.IsCancellationRequested) { continue; }
                     using var reader = new StreamReader(tls, Encoding.ASCII, false, 1024, true);
                     using var writer = new StreamWriter(tls, Encoding.ASCII, 1024, true) { NewLine = "\r\n", AutoFlush = true };
                     const string capabilities = "IMAP4rev1 UIDPLUS NAMESPACE AUTH=PLAIN SASL-IR";
@@ -112,9 +133,12 @@ internal static class ImapTests
         {
             stop.Cancel();
             listener.Stop();
-            await task;
-            Certificate.Dispose();
-            stop.Dispose();
+            try { await task; }
+            finally
+            {
+                Certificate.Dispose();
+                stop.Dispose();
+            }
         }
     }
 
@@ -160,7 +184,7 @@ internal static class ImapTests
         });
         await Tests.Throws(() => generationSource.Acquire(generationWork, cancellation.Token));
         Tests.Check(generationWork.Count == 0 && changed.Connections == 2, "Changed UIDVALIDITY accepted after reconnect");
-        await using var untrusted = new Server { DropFirstDownload = false };
+        await using var untrusted = new Server { DropFirstDownload = false, AllowRejectedHandshake = true };
         var strictOptions = options with { Output = Path.Combine(temp.Root, "strict.pst"), Port = untrusted.Port };
         using var strictWork = new Workspace(strictOptions);
         using var strictSource = new ImapSource(strictOptions, progress);
