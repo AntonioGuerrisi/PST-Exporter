@@ -131,7 +131,8 @@ internal static class Program
         TaskCanceledException => "Errore: operazione scaduta dopo i retry; checkpoint conservato.",
         OperationCanceledException => "Esportazione annullata; checkpoint conservato.",
         System.Text.Json.JsonException => "Errore: risposta o checkpoint JSON non valido.",
-        TransientHttpException http => $"Errore: provider non disponibile (HTTP {(int)http.Status}) dopo i retry.",
+        TransientHttpException http => $"Errore: provider non disponibile (HTTP {(int)http.Status}" +
+            (http.Reason == null ? "" : $"; motivo={http.Reason}") + ") dopo i retry; checkpoint conservato.",
         TimeoutException => "Errore: operazione scaduta dopo i retry; checkpoint conservato.",
         MailKit.Security.AuthenticationException => "Errore: autenticazione IMAP fallita; verificare credenziale e permessi.",
         System.Net.Http.HttpRequestException => "Errore: richiesta HTTPS fallita dopo i retry.",

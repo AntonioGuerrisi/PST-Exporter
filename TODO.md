@@ -127,6 +127,16 @@ Il runner è una console, non un progetto `dotnet test`.
 - [x] Simulare rinnovi Gmail durante l'acquisizione e dopo più giorni, cache e
   scadenza, recupero 401 limitato, 403, invalid_grant, retry 429/5xx,
   risposte OAuth malformate, endpoint fisso e protezione segreti.
+- [x] Distinguere HTTP 401/403 e motivi Gmail sanitizzati; ritentare soltanto
+  i 403 con limiti temporanei riconosciuti (anche Google RPC ErrorInfo).
+  Verificare acquisizione senza riavvio, budget retry, errori permanenti,
+  assenza di payload nei log e separazione dalle regole Graph.
+- [x] Documentare ripubblicazione dell'eseguibile, --resume/--retries 10,
+  log PowerShell e cattura immediata del codice di uscita.
+- [x] Generare un pacchetto Windows x64 aggiornato per il troubleshooting;
+  la compilazione non sostituisce la prova su Windows e su una casella reale.
+  L'utente ha confermato il funzionamento della correzione; restano separate
+  le qualificazioni complete di fedelta e grandi caselle.
 - [ ] Qualificare il rinnovo OAuth con un consenso Gmail reale autorizzato;
   i test del token endpoint e della migrazione prolungata sono sintetici.
 - [x] Split, messaggio troppo grande, collisioni, pubblicazione interrotta,

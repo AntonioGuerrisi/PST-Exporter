@@ -563,6 +563,10 @@ La directory di destinazione deve esistere. `--help` elenca tutti gli argomenti.
 `--retries` indica retry **oltre il primo tentativo**, predefinito 3.
 Disconnessioni, timeout, HTTP 429 e 5xx sono ritentati con backoff e jitter;
 `Retry-After` è considerato con attesa massima di 60 secondi.
+Gmail ritenta anche HTTP 403 con motivo `rateLimitExceeded`,
+`userRateLimitExceeded` o `RATE_LIMIT_EXCEEDED`, con attesa di almeno un secondo.
+Non interpreta tutti i 403 come token scaduti: quota giornaliera, policy del
+dominio e scope insufficienti sono errori distinti e non causano retry ciechi.
 Errori di credenziale, autorizzazione e integrità non sono ritentati.
 
 Senza `--folder` vengono esportate tutte le cartelle IMAP selezionabili,
@@ -642,6 +646,64 @@ transazionale: evitare modifiche contemporanee alla casella. Un guasto del
 filesystem o perdita fisica dei dati non è risolvibile da un checkpoint:
 il comando rileva incongruenze anziché dichiarare successo.
 Codici: 0 successo, 1 errore, 130 annullamento.
+
+## Troubleshooting Gmail e log Windows
+
+**Non riavviare l'export ogni pochi secondi.** Con l'eseguibile aggiornato,
+i limiti temporanei riconosciuti vengono gestiti automaticamente dentro la
+richiesta che ha fallito, senza riscaricare i messaggi già acquisiti.
+Gli errori e `--verbose` riportano **HTTP e motivo riconosciuto**, per esempio
+`HTTP 403; motivo=userRateLimitExceeded`. Vengono letti i formati Gmail
+`error.errors` e Google RPC `ErrorInfo`, ma non vengono stampati messaggi
+liberi, metadati del provider, URL delle richieste o credenziali.
+Un motivo sconosciuto compare come `non riconosciuto`, non come testo grezzo.
+
+Ripubblicare la versione aggiornata prima di riprovare: ricompilare i sorgenti
+non aggiorna un vecchio `.exe` copiato in un'altra directory. Su Windows,
+dalla radice del repository:
+
+```powershell
+dotnet publish src/PstExporter -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:PublishTrimmed=false -o artifacts/win-x64
+```
+
+Eseguire `.\artifacts\win-x64\pst-exporter.exe` con **gli stessi parametri e
+destinazione del lavoro precedente**, aggiungendo `--resume`, usando
+`--retries 10` e mantenendo `--verbose`. Non duplicare opzioni già presenti.
+Dieci retry consentono attese più lunghe rispetto ai tre predefiniti, ma
+restano un limite: una quota o indisponibilità prolungata termina con errore
+esplicito e conserva il checkpoint, non entra in un loop infinito.
+Limitare i lavori paralleli e non esportare contemporaneamente la stessa
+casella con più processi se si incontrano limiti per utente.
+
+Per catturare il log aggiungere `2>export.log` al comando. **Nella stessa
+console, immediatamente dopo l'eseguibile**, salvare il codice:
+
+```powershell
+$exportExitCode = $LASTEXITCODE
+Write-Host "ExitCode=$exportExitCode"
+Get-Content .\export.log -Tail 30
+```
+
+Windows PowerShell 5.1 può formattare stderr con `NativeCommandError` e scrivere
+il file in UTF-16: questa intestazione, da sola, non significa un crash.
+Se si avvia tramite uno script wrapper, il wrapper deve propagare il codice
+dell'exporter (ad esempio `exit $exportExitCode`), non soltanto terminare con 0.
+Non dedurre il codice dell'export da un altro comando o da un'altra console.
+
+| Motivo | Azione |
+| --- | --- |
+| HTTP 403 `rateLimitExceeded` / `userRateLimitExceeded` / `RATE_LIMIT_EXCEEDED` | Attendere i retry automatici; se esauriti, controllare quote e concorrenza. |
+| HTTP 403 `dailyLimitExceeded` / `QUOTA_EXCEEDED` | Verificare quote del progetto Google Cloud; il rinnovo del token non risolve una quota. |
+| HTTP 403 `domainPolicy` | Verificare le policy con l'amministratore Workspace. |
+| HTTP 403 `insufficientPermissions` / `ACCESS_TOKEN_SCOPE_INSUFFICIENT` | Ottenere il consenso con `gmail.readonly` e aggiornare il refresh token. |
+| HTTP 401 dopo il rinnovo | Verificare consenso, credenziali e casella autorizzata. |
+| HTTP 403 con motivo non riconosciuto | Conservare il codice HTTP e il log anonimizzato; non ripetere ciecamente l'export. |
+
+Riferimento: [errori Gmail](https://developers.google.com/workspace/gmail/api/guides/handle-errors).
+Conservare `.work` e usare `--resume` dopo aver risolto gli errori permanenti.
+Il log può contenere il comando aggiunto dalla shell: anonimizzarlo prima di
+condividerlo, senza allegare file token, client JSON o licenza. `export.log`
+è ignorato da Git, ma ciò non rende il suo contenuto sicuro da pubblicare.
 
 ## Batch CSV parallelo nativo
 

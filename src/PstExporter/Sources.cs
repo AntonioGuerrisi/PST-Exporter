@@ -20,6 +20,7 @@ internal sealed class HttpApi : IDisposable
     private readonly Secret secret;
     private readonly Retry retry;
     private readonly GmailOAuth? oauth;
+    private readonly Progress progress;
 
     public HttpApi(string origin, Options options, Progress progress, HttpMessageHandler? handler = null,
         TimeProvider? clock = null)
@@ -27,6 +28,7 @@ internal sealed class HttpApi : IDisposable
         if (options.RefreshOAuth && (options.Provider != "gmail" || origin != "https://gmail.googleapis.com/"))
             throw new ExportException("Il rinnovo OAuth automatico e disponibile soltanto per Gmail API.");
         this.origin = origin;
+        this.progress = progress;
         secret = new Secret(options);
         retry = new Retry(options, progress);
         client = handler == null ? new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) :
@@ -57,15 +59,33 @@ internal sealed class HttpApi : IDisposable
                 using var response = await client.SendAsync(request, cancellation);
                 if (response.StatusCode == HttpStatusCode.Unauthorized && oauth != null && !renewedAfterUnauthorized)
                 {
+                    progress.Detail("HTTP 401: tentativo di rinnovo OAuth prima di ripetere la richiesta.");
                     renewedAfterUnauthorized = true;
                     oauth.Invalidate();
                     continue;
                 }
-                if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
-                    throw new ExportException("Token OAuth scaduto o autorizzazioni insufficienti: aggiornare la credenziale e usare --resume.");
+                var gmailError = !response.IsSuccessStatusCode && origin == "https://gmail.googleapis.com/" ?
+                    await GmailApiError.Read(response, cancellation) : null;
+                var detail = gmailError == null ? "" : $"; motivo={gmailError.Reason}";
+                if (!response.IsSuccessStatusCode)
+                    progress.Detail($"Risposta provider: HTTP {(int)response.StatusCode}{detail}");
+                if (response.StatusCode == HttpStatusCode.Forbidden && gmailError?.RateLimited == true)
+                    throw new TransientHttpException(response.StatusCode, RetryDelay(response), gmailError.Reason);
+                if (response.StatusCode == HttpStatusCode.Unauthorized)
+                    throw new ExportException($"Autenticazione OAuth rifiutata (HTTP 401{detail}): verificare token, scope e consenso, poi usare --resume.");
+                if (response.StatusCode == HttpStatusCode.Forbidden)
+                    throw new ExportException($"Accesso o quota rifiutati (HTTP 403{detail}): " +
+                        (gmailError?.Reason switch
+                        {
+                            "dailyLimitExceeded" => "verificare la quota giornaliera del progetto Google Cloud.",
+                            "domainPolicy" => "verificare le policy Gmail con l'amministratore Workspace.",
+                            "insufficientPermissions" or "ACCESS_TOKEN_SCOPE_INSUFFICIENT" => "verificare lo scope gmail.readonly e ottenere un nuovo consenso.",
+                            "QUOTA_EXCEEDED" => "verificare le quote del progetto Google Cloud.",
+                            _ => "verificare autorizzazioni e quote del provider."
+                        }) + " Checkpoint conservato; riprendere con --resume dopo la correzione.");
                 ThrowIfTransient(response);
                 if (!response.IsSuccessStatusCode)
-                    throw new ExportException($"Richiesta al provider fallita (HTTP {(int)response.StatusCode}); checkpoint conservato.");
+                    throw new ExportException($"Richiesta al provider fallita (HTTP {(int)response.StatusCode}{detail}); checkpoint conservato.");
                 return await response.Content.ReadAsByteArrayAsync(cancellation);
             }
         }, cancellation);
@@ -74,15 +94,66 @@ internal sealed class HttpApi : IDisposable
     internal static void ThrowIfTransient(HttpResponseMessage response)
     {
         if ((int)response.StatusCode == 429 || (int)response.StatusCode >= 500)
-        {
-            var delay = response.Headers.RetryAfter?.Delta;
-            if (response.Headers.RetryAfter?.Date is { } date)
-                delay = date - DateTimeOffset.UtcNow;
-            throw new TransientHttpException(response.StatusCode, delay);
-        }
+            throw new TransientHttpException(response.StatusCode, RetryDelay(response));
     }
 
+    private static TimeSpan? RetryDelay(HttpResponseMessage response) =>
+        response.Headers.RetryAfter?.Date is { } date ? date - DateTimeOffset.UtcNow :
+        response.Headers.RetryAfter?.Delta;
+
     public void Dispose() => client.Dispose();
+}
+
+internal sealed record GmailApiError(string Reason, bool RateLimited)
+{
+    public static async Task<GmailApiError> Read(HttpResponseMessage response, CancellationToken cancellation)
+    {
+        const string unknown = "non riconosciuto";
+        var body = await response.Content.ReadAsByteArrayAsync(cancellation);
+        if (body.Length > 65536)
+            return new(unknown, false);
+        try
+        {
+            using var json = JsonDocument.Parse(body);
+            if (json.RootElement.ValueKind != JsonValueKind.Object ||
+                !json.RootElement.TryGetProperty("error", out var error) || error.ValueKind != JsonValueKind.Object)
+                return new(unknown, false);
+            string SafeReason(JsonElement value) => (value.ValueKind == JsonValueKind.String ? value.GetString() : null) switch
+            {
+                "rateLimitExceeded" or "userRateLimitExceeded" or "dailyLimitExceeded" or "domainPolicy" or
+                "insufficientPermissions" or "authError" or "badRequest" or "notFound" or "backendError" or
+                "RATE_LIMIT_EXCEEDED" or "QUOTA_EXCEEDED" or "ACCESS_TOKEN_SCOPE_INSUFFICIENT" or
+                "ACCESS_TOKEN_EXPIRED" or "ACCESS_TOKEN_INVALID" or "CREDENTIALS_MISSING" or
+                "UNAUTHENTICATED" or "PERMISSION_DENIED" or "RESOURCE_EXHAUSTED" or "INVALID_ARGUMENT" or
+                "NOT_FOUND" or "INTERNAL" or "UNAVAILABLE" => value.GetString()!,
+                _ => unknown
+            };
+            var found = new List<string>();
+            void Collect(JsonElement entries, bool rpc)
+            {
+                if (entries.ValueKind != JsonValueKind.Array)
+                    return;
+                foreach (var entry in entries.EnumerateArray())
+                {
+                    if (rpc && (entry.ValueKind != JsonValueKind.Object || !entry.TryGetProperty("@type", out var type) ||
+                        type.ValueKind != JsonValueKind.String || type.GetString() != "type.googleapis.com/google.rpc.ErrorInfo"))
+                        continue;
+                    found.Add(entry.ValueKind == JsonValueKind.Object && entry.TryGetProperty("reason", out var reason) ?
+                        SafeReason(reason) : unknown);
+                }
+            }
+            if (error.TryGetProperty("errors", out var errors))
+                Collect(errors, false);
+            if (error.TryGetProperty("details", out var details))
+                Collect(details, true);
+            if (found.Count == 0 && error.TryGetProperty("status", out var status))
+                found.Add(SafeReason(status));
+            var reasons = found.Distinct(StringComparer.Ordinal).ToArray();
+            return reasons.Length == 0 ? new(unknown, false) :
+                new(string.Join(',', reasons), reasons.All(reason => reason is "rateLimitExceeded" or "userRateLimitExceeded" or "RATE_LIMIT_EXCEEDED"));
+        }
+        catch (JsonException) { return new(unknown, false); }
+    }
 }
 
 internal sealed record GmailLabel(string Id, string Name, bool System);

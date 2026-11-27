@@ -103,8 +103,13 @@ internal sealed class Retry(Options options, Progress progress)
                 var seconds = Math.Min(30, Math.Pow(2, attempt));
                 if (error is TransientHttpException http && http.Delay != null)
                     seconds = Math.Clamp(http.Delay.Value.TotalSeconds, 0, 60);
+                if (error is TransientHttpException { Reason: not null })
+                    seconds = Math.Max(1, seconds);
                 progress.Phase($"attesa retry {attempt + 1}/{options.Retries}");
-                progress.Detail($"nuovo tentativo fra {seconds:0.0}s; causa={error.GetType().Name}");
+                var cause = error is TransientHttpException response ?
+                    $"HTTP {(int)response.Status}" + (response.Reason == null ? "" : $"; motivo={response.Reason}") :
+                    error.GetType().Name;
+                progress.Detail($"nuovo tentativo fra {seconds:0.0}s; causa={cause}");
                 await Task.Delay(TimeSpan.FromSeconds(seconds + Random.Shared.NextDouble() / 4), cancellation);
                 progress.Phase("ripresa operazione di rete");
             }
@@ -116,8 +121,9 @@ internal sealed class Retry(Options options, Progress progress)
         MailKit.Net.Imap.ImapProtocolException;
 }
 
-internal sealed class TransientHttpException(HttpStatusCode status, TimeSpan? delay) : Exception
+internal sealed class TransientHttpException(HttpStatusCode status, TimeSpan? delay, string? reason = null) : Exception
 {
     public HttpStatusCode Status { get; } = status;
     public TimeSpan? Delay { get; } = delay;
+    public string? Reason { get; } = reason;
 }

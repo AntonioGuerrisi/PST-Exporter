@@ -6,3 +6,4 @@ artifacts/
 *.lic
 client_secret*.json
 *.refresh-token
+/export.log

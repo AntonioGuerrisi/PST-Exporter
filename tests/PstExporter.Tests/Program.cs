@@ -418,6 +418,115 @@ internal static class Tests
         }
     }
 
+    private static HttpResponseMessage GmailFailure(HttpStatusCode status, string reason, bool rpc = false) =>
+        rpc ? Json(new
+        {
+            error = new
+            {
+                code = (int)status,
+                message = "private-provider-detail",
+                details = new[] { new Dictionary<string, object> {
+                    ["@type"] = "type.googleapis.com/google.rpc.ErrorInfo", ["reason"] = reason,
+                    ["metadata"] = new { private_detail = "synthetic-token" } } }
+            }
+        }, status) : Json(new
+        {
+            error = new
+            {
+                code = (int)status,
+                message = "private-provider-detail",
+                errors = new[] { new { reason, message = "synthetic-token" } }
+            }
+        }, status);
+
+    private static async Task GmailErrors()
+    {
+        using var temp = new Temp();
+        var options = temp.Options("gmail-errors", "--verbose", "--retries", "1", "--progress-interval", "3600");
+        var logs = new StringWriter();
+        using var progress = new Progress(options, logs);
+        foreach (var reason in new[] { "rateLimitExceeded", "userRateLimitExceeded", "RATE_LIMIT_EXCEEDED" })
+        {
+            var calls = 0;
+            var handler = new Handler(_ => ++calls == 1 ?
+                GmailFailure(HttpStatusCode.Forbidden, reason, reason == "RATE_LIMIT_EXCEEDED") : Json(new { ok = true }));
+            using var api = new HttpApi("https://gmail.googleapis.com/", options, progress, handler);
+            await api.Bytes("/transient-quota", default);
+            Check(calls == 2 && logs.ToString().Contains("HTTP 403") && logs.ToString().Contains(reason),
+                "Gmail 403 quota did not retry with useful diagnostics");
+        }
+        foreach (var reason in new[] { "dailyLimitExceeded", "domainPolicy", "insufficientPermissions",
+            "ACCESS_TOKEN_SCOPE_INSUFFICIENT", "private-provider-detail" })
+        {
+            var handler = new Handler(_ => GmailFailure(HttpStatusCode.Forbidden, reason,
+                reason == "ACCESS_TOKEN_SCOPE_INSUFFICIENT"));
+            using var api = new HttpApi("https://gmail.googleapis.com/", options, progress, handler);
+            try { await api.Bytes("/permanent-quota-or-permission", default); throw new Exception("Expected HTTP 403"); }
+            catch (ExportException error)
+            {
+                Check(error.Message.Contains("HTTP 403") &&
+                    error.Message.Contains(reason == "private-provider-detail" ? "non riconosciuto" : reason));
+                Check(!error.Message.Contains("private-provider-detail") && !error.Message.Contains("synthetic-token"));
+            }
+            Check(handler.Requests == 1, "Permanent or unknown Gmail 403 was retried");
+        }
+        var forbidden = new Handler(_ => GmailFailure(HttpStatusCode.Forbidden, "rateLimitExceeded"));
+        using (var api = new HttpApi("https://graph.microsoft.com/", options with { Provider = "m365" }, progress, forbidden))
+            await Throws(() => api.Bytes("/not-gmail", default));
+        Check(forbidden.Requests == 1, "Gmail-specific quota rules leaked into Graph");
+        foreach (var status in new[] { HttpStatusCode.Unauthorized, HttpStatusCode.NotFound })
+        {
+            var handler = new Handler(_ => GmailFailure(status, status == HttpStatusCode.Unauthorized ? "authError" : "notFound"));
+            using var api = new HttpApi("https://gmail.googleapis.com/", options, progress, handler);
+            try { await api.Bytes("/permanent-status", default); throw new Exception("Expected permanent error"); }
+            catch (ExportException error) { Check(error.Message.Contains($"HTTP {(int)status}")); }
+            Check(handler.Requests == 1);
+        }
+        var exhausted = new Handler(_ => GmailFailure(HttpStatusCode.Forbidden, "userRateLimitExceeded"));
+        using (var api = new HttpApi("https://gmail.googleapis.com/", options, progress, exhausted))
+        {
+            try { await api.Bytes("/exhausted", default); throw new Exception("Expected exhausted retries"); }
+            catch (TransientHttpException error)
+            {
+                Check(PstExporter.Program.SafeError(error).Contains("HTTP 403; motivo=userRateLimitExceeded"));
+            }
+        }
+        Check(exhausted.Requests == options.Retries + 1, "Gmail retry budget was not respected");
+        var malformed = new Handler(_ => new HttpResponseMessage(HttpStatusCode.Forbidden)
+        { Content = new StringContent("private-provider-detail not JSON") });
+        using (var api = new HttpApi("https://gmail.googleapis.com/", options, progress, malformed))
+            await Throws(() => api.Bytes("/malformed-error", default));
+        Check(malformed.Requests == 1 && !logs.ToString().Contains("private-provider-detail") &&
+            !logs.ToString().Contains("synthetic-token"), "Error payload leaked to logs or malformed 403 was retried");
+
+        var firstDownloads = 0;
+        var secondDownloads = 0;
+        var raw = Convert.ToBase64String(Mime());
+        var mailbox = new Handler(request =>
+        {
+            var path = request.RequestUri!.PathAndQuery;
+            if (path.EndsWith("/labels"))
+                return Json(new { labels = new[] { new { id = "INBOX", name = "INBOX", type = "system" } } });
+            if (!path.Contains("format=raw"))
+                return Json(new { messages = new[] { new { id = "one" }, new { id = "two" } } });
+            var first = path.Contains("/one?");
+            if (first) firstDownloads++;
+            else if (++secondDownloads == 1) return GmailFailure(HttpStatusCode.Forbidden, "userRateLimitExceeded");
+            return Json(new
+            {
+                id = first ? "one" : "two",
+                raw,
+                internalDate = "1767268800000",
+                labelIds = new[] { "INBOX" }
+            });
+        });
+        using var workspace = new Workspace(options);
+        using var source = new GmailSource(options, progress, mailbox);
+        await source.Acquire(workspace, default);
+        Check(workspace.SourceComplete && workspace.Count == 2 && firstDownloads == 1 && secondDownloads == 2,
+            "Gmail acquisition required a restart or redownloaded earlier messages after a quota error");
+    }
+
     private static async Task InvalidPublicationAndCancellation()
     {
         using var temp = new Temp();
@@ -489,6 +598,7 @@ internal static class Tests
             ("1000 messages without whole-PST copying", LargeAppend), ("Gmail API", GmailApi),
             ("Graph API and trusted pagination", GraphApi), ("Retries and refreshed secrets", RetryAndSecrets),
             ("Gmail OAuth automatic renewal", OAuthTests.Run),
+            ("Gmail 403 recovery and private diagnostics", GmailErrors),
             ("Heartbeat, quiet and mandatory license", Heartbeat), ("Read-only TLS IMAP and reconnect", ImapTests.Run),
             ("Publication collisions, paths and cancellation", InvalidPublicationAndCancellation), ("CSV batch preflight", CsvBatch) };
         var failed = 0;
