@@ -53,6 +53,12 @@ avvisi NuGet noti non equivale a un audit di sicurezza completo.
 - [x] Raggruppare i metadati IMAP per ridurre i round-trip, saltando gli UID
   già acquisiti prima di richiederne metadati e corpo.
 - [x] Credenziali da file/ambiente, rilette per richiesta/riconnessione.
+- [x] Rinnovo automatico Gmail con JSON client OAuth web/installed e refresh
+  token da file/ambiente; cache solo in memoria, scadenza anticipata e
+  recupero 401 limitato. Nessun browser, service account o segreto negli argomenti.
+- [x] Integrare riferimenti OAuth in CLI/CSV e documentare consenso offline,
+  limiti Testing/Playground e recupero dopo revoca. Graph/IMAP mantengono il
+  rinnovo esterno; il JSON client da solo non autorizza una casella.
 - [x] Errori OAuth espliciti e ripresa dopo rinnovo esterno.
 - [x] Conservare originali MIME con SHA-256; verificare corpo, allegato binario,
   Unicode, destinatari, categorie, letto/non letto, bozza e data nel PST.
@@ -116,7 +122,13 @@ Il runner è una console, non un progetto `dotnet test`.
 - [x] Simulare HTTP senza dati reali e rifiutare nextLink fuori dal provider.
 - [x] Server IMAP TLS locale: interruzione e riconnessione, sola lettura,
   UIDVALIDITY cambiato e rifiuto del certificato non attendibile.
-- [x] Timeout, rate limit, 401 senza retry, token file aggiornato per richiesta.
+- [x] Timeout, rate limit, 401 senza retry con access token manuale,
+  token file aggiornato per richiesta.
+- [x] Simulare rinnovi Gmail durante l'acquisizione e dopo più giorni, cache e
+  scadenza, recupero 401 limitato, 403, invalid_grant, retry 429/5xx,
+  risposte OAuth malformate, endpoint fisso e protezione segreti.
+- [ ] Qualificare il rinnovo OAuth con un consenso Gmail reale autorizzato;
+  i test del token endpoint e della migrazione prolungata sono sintetici.
 - [x] Split, messaggio troppo grande, collisioni, pubblicazione interrotta,
   checkpoint alterato, lock, annullamento, heartbeat e CSV.
 - [x] README aggiornato: build/deploy, licenza, scope/API, CSV e recupero.

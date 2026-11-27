@@ -21,7 +21,9 @@ internal sealed record Options
     public string GmailMultiple { get; init; } = "duplicate";
     public string CredentialOption { get; init; } = "";
     public string CredentialValue { get; init; } = "";
-    public bool OAuth => CredentialOption.StartsWith("--token-", StringComparison.Ordinal);
+    public string? OAuthClientFile { get; init; }
+    public bool RefreshOAuth => CredentialOption.StartsWith("--refresh-token-", StringComparison.Ordinal);
+    public bool OAuth => RefreshOAuth || CredentialOption.StartsWith("--token-", StringComparison.Ordinal);
     public long? MaxSize { get; init; }
     public bool Verbose { get; init; }
     public bool Quiet { get; init; }
@@ -39,6 +41,7 @@ internal sealed record Options
         string[] named = ["--provider", "--user", "--output", "--license", "--host", "--port",
             "--timeout", "--retries", "--folder", "--gmail-labels", "--gmail-multiple",
             "--password-env", "--password-file", "--token-env", "--token-file", "--max-size",
+            "--oauth-client-file", "--refresh-token-file", "--refresh-token-env",
             "--progress-interval"];
         for (var i = 0; i < args.Length; i++)
         {
@@ -70,6 +73,7 @@ internal sealed record Options
             result >= min && result <= max ? result :
             throw new ExportException($"Valore non valido per {key}.");
         var credentials = values.Keys.Where(key => key.StartsWith("--token-", StringComparison.Ordinal) ||
+            key.StartsWith("--refresh-token-", StringComparison.Ordinal) ||
             key.StartsWith("--password-", StringComparison.Ordinal)).ToArray();
         if (credentials.Length != 1)
             throw new ExportException("Specificare esattamente una credenziale tramite file o ambiente.");
@@ -89,6 +93,7 @@ internal sealed record Options
             GmailMultiple = values.GetValueOrDefault("--gmail-multiple", "duplicate"),
             CredentialOption = credentials[0],
             CredentialValue = values[credentials[0]],
+            OAuthClientFile = values.GetValueOrDefault("--oauth-client-file"),
             MaxSize = values.TryGetValue("--max-size", out var size) ? ParseSize(size) : null,
             Verbose = flags.Contains("--verbose"),
             Quiet = flags.Contains("--quiet"),
@@ -97,6 +102,10 @@ internal sealed record Options
         };
         if (options.Provider is not ("imap" or "gmail" or "m365"))
             throw new ExportException("Provider non valido.");
+        if (options.RefreshOAuth && (options.Provider != "gmail" || options.OAuthClientFile == null))
+            throw new ExportException("Il rinnovo automatico richiede --provider gmail e --oauth-client-file.");
+        if (!options.RefreshOAuth && options.OAuthClientFile != null)
+            throw new ExportException("--oauth-client-file richiede --refresh-token-file oppure --refresh-token-env.");
         if (options.Provider != "imap" && (!options.OAuth || options.Host != null || values.ContainsKey("--port")))
             throw new ExportException("Gmail e Microsoft 365 usano API HTTPS e richiedono un token OAuth; host/port sono solo IMAP.");
         if (options.Provider == "imap" && string.IsNullOrWhiteSpace(options.Host))

@@ -399,13 +399,18 @@ agli aggiornamenti della versione usata; contattare il
 ## Credenziali e OAuth, anche headless
 
 Passare **esattamente una** delle opzioni `--token-file`, `--token-env`,
-`--password-file`, `--password-env`. I file contengono solo il valore, con
+`--password-file`, `--password-env`, oppure, **solo per Gmail con rinnovo
+automatico**, `--refresh-token-file`/`--refresh-token-env` insieme a
+`--oauth-client-file CLIENT.json`. I file token/password contengono solo il valore, con
 eventuale newline finale; le opzioni `*-env` ricevono il **nome** della variabile.
 Non sono accettati token/password direttamente negli argomenti.
 
-La CLI non apre browser, non acquisisce e non rinnova i token. Un browser
-può essere usato su un'altra macchina per autorizzare l'account. Il token di
-accesso viene **riletto dal file/ambiente a ogni richiesta HTTP o riconnessione
+La CLI non apre browser e non esegue il consenso iniziale. Un browser
+può essere usato su un'altra macchina per autorizzare l'account.
+**Gmail con refresh token rinnova automaticamente l'access token**; con
+`--token-file`/`--token-env` il rinnovo rimane esterno, anche per Microsoft 365
+e IMAP. In questa modalità manuale il token di accesso viene
+**riletto dal file/ambiente a ogni richiesta HTTP o riconnessione
 IMAP**: un rinnovatore esterno può aggiornarlo durante un lavoro lungo.
 Usare una sostituzione atomica del token file, non riscriverlo mentre è letto.
 Un processo esterno non può cambiare l'ambiente di un processo già avviato:
@@ -419,21 +424,97 @@ per rinnovo durante l'esportazione preferire il file.
 2. Configurare lo scope **`https://www.googleapis.com/auth/gmail.readonly`**.
    È uno [scope ristretto](https://developers.google.com/workspace/gmail/api/auth/scopes):
    app pubbliche e policy Workspace possono richiedere verifiche/amministratore.
-3. Per una prova manuale usare [OAuth Playground](https://developers.google.com/oauthplayground/).
+3. Per ottenere il consenso iniziale usare [OAuth Playground](https://developers.google.com/oauthplayground/).
    Creare un client OAuth **Web application** nel proprio progetto, con redirect
    `https://developers.google.com/oauthplayground`, e nelle impostazioni del
-   Playground scegliere **Use your own OAuth credentials**.
+   Playground scegliere **Use your own OAuth credentials**, inserendo ID e
+   secret del proprio client. Scaricare il JSON del client e conservarlo
+   privatamente fuori dal repository. Se Google mostra il secret solo alla
+   creazione, salvarlo in quel momento. Configurare **OAuth endpoints: Google**,
+   **Access type: Offline** e **Force prompt: Consent Screen**.
 4. Inserire lo scope, autorizzare **la stessa casella di `--user`**, scambiare il
-   codice e salvare **solo l'access token** in un file privato.
-   Il JSON del client e il refresh token non sono il token file della CLI.
+   codice con **Exchange authorization code for tokens** e salvare **solo il
+   refresh token** in un file privato, ad esempio `gmail.refresh-token`.
+   Non salvare la risposta JSON completa in questo file. Il refresh token deve
+   essere stato emesso per lo **stesso client OAuth** del JSON.
+   Se manca, ripetere il consenso offline secondo la
+   [documentazione Google](https://developers.google.com/identity/protocols/oauth2/web-server#offline).
 
-Per automatizzare utilizzare il flusso OAuth
-dell'organizzazione e il
-[token endpoint Google](https://developers.google.com/identity/protocols/oauth2/web-server#offline),
-con un rinnovatore esterno sicuro. Il refresh token non va passato all'exporter.
-Scadenza dell'access token e scadenza del consenso Testing sono distinte.
-Per Workspace la delega di dominio richiede una configurazione amministrativa;
-non è implicita in questa procedura.
+Il JSON **da solo non autorizza la casella**: identifica l'applicazione, mentre
+il refresh token rappresenta l'autorizzazione dell'utente. Sono supportati i
+JSON Google con sezione `web` oppure `installed`; un client Desktop `installed`
+richiede un consenso iniziale ottenuto con il suo flusso OAuth, non con il
+redirect Web del Playground descritto sopra. I JSON **service account** non sono
+supportati: per Workspace la delega di dominio richiede una configurazione
+amministrativa e un flusso diverso, non implicito in questa procedura.
+
+#### Export Gmail con rinnovo automatico
+
+Su Linux/macOS proteggere i file (su Windows usare ACL private per il proprio
+account), poi avviare con i riferimenti ai due file:
+
+```bash
+chmod 600 "$HOME/.config/pst-exporter/client_secret_gmail.json" \
+  "$HOME/.config/pst-exporter/gmail.refresh-token"
+pst-exporter --provider gmail --user anna@example.com \
+  --oauth-client-file "$HOME/.config/pst-exporter/client_secret_gmail.json" \
+  --refresh-token-file "$HOME/.config/pst-exporter/gmail.refresh-token" \
+  --license "$HOME/.config/pst-exporter/aspose-net.lic" \
+  --output "$HOME/PST-Exports/anna.pst" --verbose
+```
+
+Su Windows, PowerShell, dalla radice del repository dopo `dotnet publish`:
+
+```powershell
+.\artifacts\win-x64\pst-exporter.exe --provider gmail --user anna@example.com --oauth-client-file "$env:LOCALAPPDATA\pst-exporter\client_secret_gmail.json" --refresh-token-file "$env:LOCALAPPDATA\pst-exporter\gmail.refresh-token" --license "$env:LOCALAPPDATA\pst-exporter\aspose-net.lic" --output "$HOME\PST-Exports\anna.pst" --verbose
+```
+
+Directory di output e file privati devono già esistere. Non aggiungere
+`--token-file`/`--token-env` a questi comandi. In alternativa
+`--refresh-token-env NOME` legge il refresh token dall'ambiente già configurato
+del processo, senza passarne il valore negli argomenti.
+
+La CLI ottiene l'access token all'avvio della prima richiesta Gmail e lo
+conserva **solo in memoria**, senza creare file di cache o modificare il JSON
+o il refresh token. Lo rinnova usando `expires_in`, fino a 60 secondi prima
+della scadenza, durante le richieste successive: non occorre un timer o un
+processo esterno per un export di molte ore/giorni. Dopo un HTTP 401 tenta
+**un solo rinnovo aggiuntivo per richiesta**; non rinnova su HTTP 403.
+Il client JSON e il refresh token vengono riletti a ogni rinnovo.
+Usare sostituzioni atomiche se si aggiornano i file durante l'esportazione.
+
+Lo scambio usa soltanto `https://oauth2.googleapis.com/token` su TLS verificato;
+gli URL eventualmente contenuti nel JSON non vengono usati e i redirect non
+vengono seguiti. Timeout, 429 e 5xx usano lo stesso budget di retry limitato
+delle richieste API, senza loop di rinnovo illimitati. `--verbose` segnala i
+rinnovi senza stampare segreti. Ogni figlio CSV ha una cache indipendente:
+il JSON client può essere condiviso, il refresh token deve corrispondere alla
+casella della riga. Nel CSV usare `oauth_client_file` e `refresh_token_file`
+oppure `refresh_token_env`; il JSON client può anche essere un default batch:
+
+```bash
+pst-exporter batch --csv gmail.csv --parallel 4 \
+  --oauth-client-file "$HOME/.config/pst-exporter/client_secret_gmail.json" \
+  --license "$HOME/.config/pst-exporter/aspose-net.lic" --verbose
+```
+
+In un CSV misto Gmail/Graph/IMAP specificare `oauth_client_file` soltanto nelle
+righe Gmail con refresh token, anziché come default dell'intero batch.
+La modalità esistente con **solo access token** resta disponibile tramite
+`--token-file`/`--token-env`, ma necessita di rinnovo esterno.
+
+**Il refresh token non è una credenziale eterna.** Per un'app External con
+stato **Testing**, Google normalmente limita il refresh token con scope Gmail
+a **7 giorni**. I token ottenuti usando il client predefinito del Playground
+vengono revocati dopo **24 ore**: usare sempre il proprio client. Per migrazioni
+lunghe verificare stato di pubblicazione, requisiti di verifica e policy
+Workspace, senza presumere che passare a Production elimini ogni limitazione.
+Revoca del consenso, cambio password e policy amministrative possono
+invalidare il refresh token. Vedere i
+[limiti Google](https://developers.google.com/identity/protocols/oauth2#expiration).
+Un errore `invalid_grant` interrompe il lavoro senza retry ciechi: ottenere un
+nuovo consenso, sostituire il refresh token e riprendere con `--resume`.
+Cambiare metodo di autenticazione non invalida i messaggi già acquisiti.
 
 ### Microsoft 365
 
@@ -447,6 +528,8 @@ Il [device-code flow](https://learn.microsoft.com/entra/identity-platform/v2-oau
 per client pubblici può consentire l'autorizzazione da un browser separato;
 client, tenant e policy devono permetterlo. Gestire acquisizione
 e rinnovo esternamente, proteggendo refresh token e configurazione del client.
+Il rinnovo integrato descritto sopra è **solo Gmail**: non passare il client
+Google o `--refresh-token-file` a `--provider m365`.
 **Non usare un token con scope IMAP al posto del token Graph.**
 
 ### IMAP generico
@@ -583,7 +666,7 @@ checkpoint e identificatore nei log; Ctrl+C termina anche i figli.
 Le destinazioni e i nomi base/parti non devono sovrapporsi. Limitare il
 parallelismo in base a disco, memoria e quote del provider.
 
-Default batch: `--license`, `--max-size`, `--timeout`, `--retries`,
+Default batch: `--license`, `--max-size`, `--timeout`, `--retries`, `--oauth-client-file`,
 `--progress-interval`, `--verbose`, `--quiet`, `--resume`, `--keep-work`.
 Le celle non vuote li sostituiscono; vuote li ereditano. I booleani sono
 `true/false` o `1/0`. Per IMAP aggiungere `host` e `password_file`/`password_env`.
@@ -603,6 +686,9 @@ HTTP simulato e un server IMAP TLS locale. Verifica MIME/allegati, Unicode,
 destinatari, categorie, flag/date, cartelle vuote, 1.000 messaggi senza copie
 integrali per append, split effettivo, retry, certificati, UIDVALIDITY,
 checkpoint, collisioni, annullamento e CSV.
+Verifica inoltre rinnovo OAuth Gmail con orologio simulato su più giorni,
+recupero 401 limitato, revoca del refresh token, errori del token endpoint,
+scadenze anticipate, endpoint fisso e assenza di segreti nei log.
 
 Verificati localmente Linux x64 e il nuovo eseguibile self-contained con il
 runtime aggiornato/OpenSSL di sistema. La CI è predisposta per Linux, Windows

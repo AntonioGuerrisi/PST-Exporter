@@ -7,6 +7,8 @@ internal static class Program
         --provider imap|gmail|m365 --user EMAIL --output FILE.pst --license FILE.lic
         Esattamente una credenziale:
           --password-file FILE | --password-env NOME | --token-file FILE | --token-env NOME
+          Gmail con rinnovo: --refresh-token-file FILE | --refresh-token-env NOME
+                            insieme a --oauth-client-file CLIENT.json
         --host HOST --port 993             Solo IMAP generico (TLS implicito)
         --timeout 120 --retries 3          Timeout in secondi; retry limitati
         --folder NOME                     Ripetibile; cartella IMAP/Graph o etichetta Gmail
@@ -17,7 +19,9 @@ internal static class Program
         --resume                          Riprende OUTPUT.pst.work senza riscaricare messaggi acquisiti
         --keep-work                       Conserva originali MIME e checkpoint anche dopo il successo
         Gmail: API con gmail.readonly. Microsoft 365: Graph con Mail.Read.
-        Il token viene riletto a ogni richiesta/reconnessione; rinnovo gestito esternamente.
+        Gmail: rinnovo automatico con refresh token e JSON client OAuth (consenso offline gia ottenuto).
+        Con --token-file/env il rinnovo resta esterno; il token e riletto a ogni richiesta.
+        Il JSON client da solo non autorizza la casella. Nessun browser aperto dalla CLI.
 
         Batch CSV nativo:
           pst-exporter batch --csv caselle.csv --parallel 4 --license FILE.lic --max-size 2G

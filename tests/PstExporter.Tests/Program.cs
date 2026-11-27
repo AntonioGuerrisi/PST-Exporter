@@ -488,6 +488,7 @@ internal static class Tests
             ("Checkpoint, lock and integrity", ResumeAndIntegrity), ("Exact splitting and crash publication", SplitAndPublication),
             ("1000 messages without whole-PST copying", LargeAppend), ("Gmail API", GmailApi),
             ("Graph API and trusted pagination", GraphApi), ("Retries and refreshed secrets", RetryAndSecrets),
+            ("Gmail OAuth automatic renewal", OAuthTests.Run),
             ("Heartbeat, quiet and mandatory license", Heartbeat), ("Read-only TLS IMAP and reconnect", ImapTests.Run),
             ("Publication collisions, paths and cancellation", InvalidPublicationAndCancellation), ("CSV batch preflight", CsvBatch) };
         var failed = 0;

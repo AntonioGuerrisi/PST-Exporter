@@ -4,3 +4,5 @@ obj/
 artifacts/
 *.pst.work/
 *.lic
+client_secret*.json
+*.refresh-token

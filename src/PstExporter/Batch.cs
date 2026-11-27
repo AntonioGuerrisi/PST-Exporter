@@ -11,8 +11,10 @@ internal static class Batch
     private static readonly string[] Flags = ["verbose", "quiet", "resume", "keep_work"];
     private static readonly string[] Columns = ["provider", "user", "output", "license", "host", "port",
         "timeout", "retries", "folder", "folders_json", "gmail_labels", "gmail_multiple", "password_env",
-        "password_file", "token_env", "token_file", "max_size", "progress_interval", .. Flags];
-    private static readonly string[] Defaults = ["license", "max_size", "timeout", "retries", "progress_interval", .. Flags];
+        "password_file", "token_env", "token_file", "oauth_client_file", "refresh_token_file",
+        "refresh_token_env", "max_size", "progress_interval", .. Flags];
+    private static readonly string[] Defaults = ["license", "max_size", "timeout", "retries", "progress_interval",
+        "oauth_client_file", .. Flags];
 
     internal sealed record Plan(int Parallel, List<string[]> Commands);
 

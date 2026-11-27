@@ -19,32 +19,60 @@ internal sealed class HttpApi : IDisposable
     private readonly string origin;
     private readonly Secret secret;
     private readonly Retry retry;
+    private readonly GmailOAuth? oauth;
 
-    public HttpApi(string origin, Options options, Progress progress, HttpMessageHandler? handler = null)
+    public HttpApi(string origin, Options options, Progress progress, HttpMessageHandler? handler = null,
+        TimeProvider? clock = null)
     {
+        if (options.RefreshOAuth && (options.Provider != "gmail" || origin != "https://gmail.googleapis.com/"))
+            throw new ExportException("Il rinnovo OAuth automatico e disponibile soltanto per Gmail API.");
         this.origin = origin;
         secret = new Secret(options);
         retry = new Retry(options, progress);
         client = handler == null ? new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) :
             new HttpClient(handler);
         client.Timeout = TimeSpan.FromSeconds(options.Timeout);
+        if (options.RefreshOAuth)
+            oauth = new GmailOAuth(client, options, progress, clock ?? TimeProvider.System);
     }
 
     public async Task<JsonDocument> Json(string path, CancellationToken cancellation) =>
         JsonDocument.Parse(await Bytes(path, cancellation));
 
-    public Task<byte[]> Bytes(string path, CancellationToken cancellation) => retry.Run(async () =>
+    public Task<byte[]> Bytes(string path, CancellationToken cancellation)
     {
-        var uri = new Uri(new Uri(origin), path);
-        if (uri.Scheme != "https" || uri.Host != new Uri(origin).Host || uri.Port != 443 ||
-            uri.UserInfo.Length != 0 || uri.Fragment.Length != 0)
-            throw new ExportException("Il provider ha restituito un URL non autorizzato.");
-        using var request = new HttpRequestMessage(HttpMethod.Get, uri);
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", secret.Read());
-        request.Headers.TryAddWithoutValidation("Prefer", "IdType=\"ImmutableId\"");
-        using var response = await client.SendAsync(request, cancellation);
-        if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
-            throw new ExportException("Token OAuth scaduto o autorizzazioni insufficienti: aggiornare la credenziale e usare --resume.");
+        var renewedAfterUnauthorized = false;
+        return retry.Run(async () =>
+        {
+            var uri = new Uri(new Uri(origin), path);
+            if (uri.Scheme != "https" || uri.Host != new Uri(origin).Host || uri.Port != 443 ||
+                uri.UserInfo.Length != 0 || uri.Fragment.Length != 0)
+                throw new ExportException("Il provider ha restituito un URL non autorizzato.");
+            while (true)
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer",
+                    oauth == null ? secret.Read() : await oauth.Get(cancellation));
+                request.Headers.TryAddWithoutValidation("Prefer", "IdType=\"ImmutableId\"");
+                using var response = await client.SendAsync(request, cancellation);
+                if (response.StatusCode == HttpStatusCode.Unauthorized && oauth != null && !renewedAfterUnauthorized)
+                {
+                    renewedAfterUnauthorized = true;
+                    oauth.Invalidate();
+                    continue;
+                }
+                if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+                    throw new ExportException("Token OAuth scaduto o autorizzazioni insufficienti: aggiornare la credenziale e usare --resume.");
+                ThrowIfTransient(response);
+                if (!response.IsSuccessStatusCode)
+                    throw new ExportException($"Richiesta al provider fallita (HTTP {(int)response.StatusCode}); checkpoint conservato.");
+                return await response.Content.ReadAsByteArrayAsync(cancellation);
+            }
+        }, cancellation);
+    }
+
+    internal static void ThrowIfTransient(HttpResponseMessage response)
+    {
         if ((int)response.StatusCode == 429 || (int)response.StatusCode >= 500)
         {
             var delay = response.Headers.RetryAfter?.Delta;
@@ -52,19 +80,17 @@ internal sealed class HttpApi : IDisposable
                 delay = date - DateTimeOffset.UtcNow;
             throw new TransientHttpException(response.StatusCode, delay);
         }
-        if (!response.IsSuccessStatusCode)
-            throw new ExportException($"Richiesta al provider fallita (HTTP {(int)response.StatusCode}); checkpoint conservato.");
-        return await response.Content.ReadAsByteArrayAsync(cancellation);
-    }, cancellation);
+    }
 
     public void Dispose() => client.Dispose();
 }
 
 internal sealed record GmailLabel(string Id, string Name, bool System);
 
-internal sealed class GmailSource(Options options, Progress progress, HttpMessageHandler? handler = null) : IMailboxSource
+internal sealed class GmailSource(Options options, Progress progress, HttpMessageHandler? handler = null,
+    TimeProvider? clock = null) : IMailboxSource
 {
-    private readonly HttpApi api = new("https://gmail.googleapis.com/", options, progress, handler);
+    private readonly HttpApi api = new("https://gmail.googleapis.com/", options, progress, handler, clock);
     private readonly string userPath = "gmail/v1/users/" + Uri.EscapeDataString(options.User);
 
     internal static (string[][] Folders, string[] Categories) Destinations(
