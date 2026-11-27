@@ -120,6 +120,9 @@ Il runner è una console, non un progetto `dotnet test`.
 - [x] Split, messaggio troppo grande, collisioni, pubblicazione interrotta,
   checkpoint alterato, lock, annullamento, heartbeat e CSV.
 - [x] README aggiornato: build/deploy, licenza, scope/API, CSV e recupero.
+- [x] Documentare installazione SDK, diagnosi PATH, avvio da sorgenti e
+  pubblicazione/primo export per Windows, Linux e macOS, con sintassi shell
+  distinta. Le istruzioni non sostituiscono la qualificazione delle piattaforme.
 - [ ] Prove reali autorizzate e con licenza valida, incluse quote/rate limit dei
   provider su lavori prolungati.
 

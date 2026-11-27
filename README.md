@@ -11,40 +11,336 @@ mai la modalità di valutazione.
 
 ## Installazione e distribuzione
 
-Installare l'[SDK .NET 10](https://dotnet.microsoft.com/download/dotnet/10.0).
-`global.json` parte dall'SDK qualificato 10.0.404 e accetta aggiornamenti stabili
-della linea 10.0, con avanzamento alle feature band aggiornate.
+### Prerequisiti e scelta della distribuzione
+
+Per compilare dai sorgenti servono **Git**, accesso a NuGet e
+l'[SDK .NET 10](https://dotnet.microsoft.com/download/dotnet/10.0), non soltanto
+il runtime. Non servono Visual Studio, Outlook o un ambiente grafico.
+`global.json` richiede **10.0.404 o un SDK stabile successivo della linea 10.0**:
+un SDK 10.0.1xx/10.0.3xx precedente non basta; la sola installazione di .NET 11
+non soddisfa questa configurazione. Non abbassare la versione in `global.json`
+per aggirare un SDK mancante.
+
+Per usare una directory **già pubblicata self-contained per il proprio sistema
+e CPU**, SDK e runtime .NET non sono necessari: conservare tutti i suoi file
+e avviare l'eseguibile come indicato sotto. Le directory `artifacts/...` vengono
+create da `dotnet publish`, non sono incluse nel clone Git. Non confondere un
+download dei sorgenti con un pacchetto eseguibile.
+
+| Sistema/CPU | RID da pubblicare | Eseguibile |
+| --- | --- | --- |
+| Windows Intel/AMD 64 bit | `win-x64` | `pst-exporter.exe` |
+| Linux Intel/AMD 64 bit | `linux-x64` | `pst-exporter` |
+| Linux ARM64 | `linux-arm64` | `pst-exporter` |
+| macOS Apple Silicon | `osx-arm64` | `pst-exporter` |
+| macOS Intel | `osx-x64` | `pst-exporter` |
+
+Questi sono i RID configurati, non una dichiarazione di qualificazione di tutti
+i backend nativi. Windows ARM64 nativo e Linux musl/Alpine non sono configurati;
+vedere [verifiche e limiti](#verifiche-e-limiti-della-qualificazione).
+Usare versioni del sistema operativo ancora supportate da
+[.NET su Windows](https://learn.microsoft.com/dotnet/core/install/windows),
+[Linux](https://learn.microsoft.com/dotnet/core/install/linux) o
+[macOS](https://learn.microsoft.com/dotnet/core/install/macos).
+
+### Windows: installazione SDK e comando `dotnet` non trovato
+
+I comandi Windows di questa guida sono per **PowerShell a 64 bit**, non per
+Bash o `cmd.exe`. Installare SDK e Git, accettando l'eventuale richiesta UAC:
+
+```powershell
+winget install --id Microsoft.DotNet.SDK.10 --exact --source winget
+winget install --id Git.Git --exact --source winget
+```
+
+**Chiudere completamente Windows Terminal/PowerShell e riaprirlo dal menu
+Start**, non soltanto aprire un'altra scheda. Riavviare anche VS Code se si usa
+il suo terminale: i processi già aperti possono conservare il vecchio `PATH`.
+Poi verificare:
+
+```powershell
+dotnet --info
+dotnet --list-sdks
+git --version
+```
+
+Se `dotnet` non viene riconosciuto, distinguere installazione e `PATH`:
+
+```powershell
+winget list --id Microsoft.DotNet.SDK.10 --exact
+where.exe dotnet
+Test-Path "$env:ProgramFiles\dotnet\dotnet.exe"
+```
+
+Se `Test-Path` restituisce `True`, provare il percorso completo e rendere il
+comando disponibile **nella console corrente**:
+
+```powershell
+& "$env:ProgramFiles\dotnet\dotnet.exe" --info
+$env:Path = "$env:ProgramFiles\dotnet;$env:Path"
+dotnet --list-sdks
+```
+
+Per la correzione permanente aprire dal menu Start **Modifica le variabili
+d'ambiente per l'account**, modificare `Path` e aggiungere una nuova voce
+`C:\Program Files\dotnet` (o il percorso reale verificato), **senza sostituire
+le altre voci**. Chiudere e riaprire completamente il terminale. Impostare solo
+`DOTNET_ROOT` non rende `dotnet` disponibile come comando; evitare `setx PATH`
+con l'intero valore corrente, che può duplicare o troncare il `PATH`.
+
+Se il file non esiste, controllare anche `C:\Program Files\dotnet\x64\dotnet.exe`
+su Windows ARM con SDK x64, oppure `C:\Program Files (x86)\dotnet\dotnet.exe`
+per un'installazione x86. Non aggiungere un percorso inesistente al `PATH` e
+non privilegiare l'SDK x86 per questa distribuzione x64. Se winget segnala
+l'installazione ma manca l'eseguibile, scaricare l'installer **SDK 10 x64**
+dalla pagina Microsoft e usare la riparazione/reinstallazione; riaprire poi
+il terminale. Su Windows ARM usare la documentazione Microsoft sui percorsi
+per architettura; la distribuzione nativa ARM64 dell'app non è qualificata.
+
+Se `dotnet` funziona ma nel repository appare **A compatible .NET SDK was not
+found**, controllare `dotnet --list-sdks` e aggiornare la linea 10:
+
+```powershell
+winget upgrade --id Microsoft.DotNet.SDK.10 --exact --source winget
+```
+
+Se winget non offre un SDK sufficientemente recente, usare l'installer SDK 10
+aggiornato sul sito Microsoft. Non basta vedere un runtime 10 in
+`dotnet --list-runtimes`.
+
+### Linux: installazione SDK e dipendenze native
+
+Su **Ubuntu 24.04/26.04**, con i repository Ubuntu aggiornati:
 
 ```bash
+sudo apt-get update
+sudo apt-get install -y dotnet-sdk-10.0 git ca-certificates curl
+dotnet --info
+dotnet --list-sdks
+```
+
+Per altre distribuzioni seguire la
+[procedura Microsoft specifica](https://learn.microsoft.com/dotnet/core/install/linux)
+e installare Git con il gestore pacchetti del sistema. Non mescolare pacchetti
+.NET provenienti da feed diversi. Se il pacchetto manca o l'SDK disponibile
+è precedente a 10.0.404, si può installare l'SDK 10 aggiornato nella directory
+utente tramite lo [script ufficiale](https://learn.microsoft.com/dotnet/core/tools/dotnet-install-script).
+Da una directory di lavoro, con `curl` già disponibile:
+
+```bash
+curl -fsSL https://dot.net/v1/dotnet-install.sh -o dotnet-install.sh
+bash ./dotnet-install.sh --channel 10.0 --quality GA --install-dir "$HOME/.dotnet"
+export DOTNET_ROOT="$HOME/.dotnet"
+export PATH="$DOTNET_ROOT:$PATH"
+dotnet --info
+dotnet --list-sdks
+```
+
+Non eseguire lo script con `sudo`: questa è un'installazione utente.
+Per renderla disponibile nei terminali successivi aggiungere le due righe
+`export` al profilo della propria shell (`~/.bashrc` per Bash interattiva,
+`~/.zshrc` per Zsh); nei servizi/cron configurare esplicitamente l'ambiente
+o usare il percorso completo. Lo script **non installa le dipendenze native**.
+
+Una pubblicazione self-contained non include OpenSSL o ICU. Utilizzare una
+distribuzione supportata con **OpenSSL 3**, ICU, certificati CA, timezone e
+librerie di sistema aggiornati; consultare l'elenco delle dipendenze nella
+pagina Microsoft della propria distribuzione, anche su macchine senza SDK.
+Arch Linux e altre rolling release possono usare l'installazione utente, ma
+non vanno considerate automaticamente distribuzioni supportate da Microsoft.
+Non installare OpenSSL obsoleto e non abilitare l'invariant globalization per
+nascondere un'ICU mancante. Gli override `CLR_OPENSSL_VERSION_OVERRIDE`
+incompatibili con OpenSSL 3 vengono rifiutati prima dell'esportazione.
+
+### macOS: installazione SDK e architettura
+
+Scaricare dalla pagina [SDK .NET 10](https://dotnet.microsoft.com/download/dotnet/10.0)
+il pacchetto **SDK `.pkg`**, Arm64 per Apple Silicon (M1 e successivi) oppure
+x64 per Intel, e completare l'installer. Scegliere una versione 10.0.404 o
+successiva della linea 10.0, non il solo runtime o l'SDK di un'altra linea.
+Per Git, se non è già disponibile, installare i Command Line Tools Apple:
+
+```bash
+xcode-select --install
+```
+
+Completare la finestra di installazione e aprire un nuovo terminale:
+
+```bash
+git --version
+uname -m
+dotnet --info
+dotnet --list-sdks
+```
+
+`arm64` identifica Apple Silicon, `x86_64` Intel o una shell sotto Rosetta.
+Su Apple Silicon preferire un terminale e un SDK nativi Arm64.
+Se `dotnet` non viene trovato dopo l'installer, provare:
+
+```bash
+/usr/local/share/dotnet/dotnet --info
+export DOTNET_ROOT="/usr/local/share/dotnet"
+export PATH="$DOTNET_ROOT:$PATH"
+```
+
+Se il percorso esiste, aggiungere le due righe `export` a `~/.zprofile` per
+renderle disponibili nelle nuove sessioni Zsh di login. Per installazioni
+manuali usare la directory effettiva (ad esempio `$HOME/.dotnet`) e consultare
+la [diagnosi Microsoft](https://learn.microsoft.com/dotnet/core/install/macos#troubleshooting)
+in presenza di SDK x64 e Arm64 affiancati. Non disabilitare globalmente Gatekeeper
+per avviare un pacchetto scaricato: verificarne provenienza e integrità e seguire
+le indicazioni macOS per autorizzare soltanto l'app attendibile.
+
+### Recuperare i sorgenti e avviare con l'SDK (tutti i sistemi)
+
+Dopo l'installazione, i seguenti comandi funzionano in PowerShell e Bash/Zsh.
+Se il repository è già stato clonato, entrare nella sua directory anziché
+clonarlo di nuovo. Eseguire tutti i comandi .NET dalla radice che contiene
+`PstExporter.slnx` e `global.json`:
+
+```console
+git clone https://github.com/AntonioGuerrisi/PST-Exporter.git
+cd PST-Exporter
+dotnet --version
 dotnet restore PstExporter.slnx --locked-mode
 dotnet build PstExporter.slnx -c Release --no-restore
-dotnet run --project src/PstExporter -- --help
+dotnet run --project src/PstExporter -c Release --no-build -- --help
+```
 
-# Eseguibile Linux x64 con runtime incluso
+Controllare che ogni comando termini correttamente prima del successivo.
+`--help` non richiede licenza o credenziali. Per esportare senza pubblicare,
+sostituire `--help` con gli argomenti dell'export: il separatore `--` distingue
+gli argomenti dell'app da quelli di `dotnet run`. Funziona anche per
+`-- batch --csv ... --parallel ...`.
+
+### Pubblicare e avviare l'eseguibile
+
+**Windows x64, PowerShell**, dalla radice del repository:
+
+```powershell
+dotnet publish src/PstExporter -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:PublishTrimmed=false -o artifacts/win-x64
+.\artifacts\win-x64\pst-exporter.exe --help
+```
+
+PowerShell non cerca nella directory corrente: usare `.\pst-exporter.exe`
+quando ci si trova nella directory pubblicata, oppure il percorso completo.
+Per un percorso completo fra virgolette usare l'operatore `&`, ad esempio
+`& "C:\Tools\PST Exporter\pst-exporter.exe" --help`. Facoltativamente aggiungere
+la directory pubblicata al `Path` utente, con la stessa procedura descritta
+sopra; nella sola sessione corrente:
+
+```powershell
+$env:Path = "$(Resolve-Path .\artifacts\win-x64);$env:Path"
+pst-exporter --help
+```
+
+**Linux x64, Bash/Zsh**:
+
+```bash
 dotnet publish src/PstExporter -c Release -r linux-x64 \
   --self-contained true -p:PublishSingleFile=true -p:PublishTrimmed=false \
   -o artifacts/linux-x64
+chmod u+x artifacts/linux-x64/pst-exporter
 ./artifacts/linux-x64/pst-exporter --help
+export PATH="$PWD/artifacts/linux-x64:$PATH"
+pst-exporter --help
 ```
 
-Per usare il nome breve, aggiungere la directory pubblicata al `PATH`:
+Per Linux ARM64 sostituire **sia** `linux-x64` **sia** la directory di output
+con `linux-arm64`.
+
+**macOS Apple Silicon, Bash/Zsh**:
 
 ```bash
-export PATH="$PWD/artifacts/linux-x64:$PATH"
+dotnet publish src/PstExporter -c Release -r osx-arm64 \
+  --self-contained true -p:PublishSingleFile=true -p:PublishTrimmed=false \
+  -o artifacts/osx-arm64
+chmod u+x artifacts/osx-arm64/pst-exporter
+./artifacts/osx-arm64/pst-exporter --help
+export PATH="$PWD/artifacts/osx-arm64:$PATH"
+pst-exporter --help
 ```
 
-Per Windows usare `win-x64`; per macOS `osx-arm64` oppure `osx-x64`;
-per Linux ARM64 `linux-arm64`. Cambiare anche la directory `-o`.
-Conservare il contenuto della directory pubblicata. Non abilitare trimming o
-Native AOT: il backend usa funzionalità dinamiche.
+Su Mac Intel sostituire **sia** `osx-arm64` **sia** la directory di output
+con `osx-x64`. Gli `export PATH` degli esempi Unix valgono solo per la sessione:
+per renderli permanenti aggiungere al profilo della shell il percorso
+**assoluto** della directory pubblicata, non `$PWD` calcolato a ogni avvio.
 
-Una pubblicazione self-contained non richiede un runtime .NET installato, ma
-rimangono le [dipendenze native del sistema .NET](https://learn.microsoft.com/dotnet/core/install/linux):
-su Linux utilizzare una distribuzione supportata con **OpenSSL 3**, ICU,
-certificati CA e librerie di sistema aggiornati. Non sono inclusi OpenSSL o ICU.
+Conservare il contenuto della directory pubblicata anche se si usa
+`PublishSingleFile`: possono esserci file nativi di accompagnamento.
+Non abilitare trimming o Native AOT: il backend usa funzionalità dinamiche.
+Una pubblicazione per un altro RID non è una prova di esecuzione su quel sistema.
 
-Gli override `CLR_OPENSSL_VERSION_OVERRIDE` incompatibili con OpenSSL 3 vengono
-rifiutati prima di iniziare l'esportazione.
+### Primo export e batch su Windows, Linux e macOS
+
+Preparare prima una **licenza Aspose.Email per .NET valida** e un file privato
+contenente solo l'access token o la password, seguendo le sezioni
+[licenza](#motore-pst-alternative-e-licenza) e
+[credenziali/OAuth](#credenziali-e-oauth-anche-headless).
+Gli esempi usano IMAP con password: sostituire host, utente e percorsi;
+il server deve permettere questa autenticazione (eventualmente app password).
+Per Gmail/Graph usare invece gli esempi con token nelle sezioni successive.
+
+**Windows, PowerShell**, dopo la pubblicazione, dalla radice del repository.
+Conservare licenza e credenziali, ad esempio, in
+`$env:LOCALAPPDATA\pst-exporter`, con accesso limitato al proprio account.
+Non scrivere i loro valori nel comando, nel CSV o nel repository:
+
+```powershell
+New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\pst-exporter" | Out-Null
+New-Item -ItemType Directory -Force "$HOME\PST-Exports" | Out-Null
+```
+
+Salvare ora `imap.password` e `aspose-net.lic` nella directory privata appena
+creata e limitarne l'accesso tramite **Proprietà > Sicurezza** in Esplora file.
+`New-Item` crea le directory, non i file né una ACL privata aggiuntiva.
+Poi avviare l'export:
+
+```powershell
+.\artifacts\win-x64\pst-exporter.exe --provider imap --host imap.example.com --user luca@example.com --password-file "$env:LOCALAPPDATA\pst-exporter\imap.password" --license "$env:LOCALAPPDATA\pst-exporter\aspose-net.lic" --output "$HOME\PST-Exports\luca.pst" --folder INBOX --verbose
+```
+
+Per un batch con percorsi Windows nel CSV:
+
+```powershell
+.\artifacts\win-x64\pst-exporter.exe batch --csv .\caselle.csv --parallel 4 --license "$env:LOCALAPPDATA\pst-exporter\aspose-net.lic" --verbose
+```
+
+**Linux e macOS, Bash/Zsh**, con la directory pubblicata aggiunta al `PATH`.
+Creare le directory private:
+
+```bash
+umask 077
+mkdir -p "$HOME/.config/pst-exporter" "$HOME/PST-Exports"
+chmod 700 "$HOME/.config/pst-exporter" "$HOME/PST-Exports"
+```
+
+Salvare ora `imap.password` e `aspose-net.lic` in `$HOME/.config/pst-exporter`,
+senza inserire segreti nella cronologia della shell. Poi proteggere i file
+e avviare l'export o il batch:
+
+```bash
+chmod 600 "$HOME/.config/pst-exporter/imap.password" "$HOME/.config/pst-exporter/aspose-net.lic"
+pst-exporter --provider imap --host imap.example.com --user luca@example.com \
+  --password-file "$HOME/.config/pst-exporter/imap.password" \
+  --license "$HOME/.config/pst-exporter/aspose-net.lic" \
+  --output "$HOME/PST-Exports/luca.pst" --folder INBOX --verbose
+pst-exporter batch --csv ./caselle.csv --parallel 4 \
+  --license "$HOME/.config/pst-exporter/aspose-net.lic" --verbose
+```
+
+La directory di output deve esistere; scegliere un nome nuovo oppure usare
+`--resume` con gli stessi parametri dopo un'interruzione. Nel CSV inserire
+percorsi reali: `$HOME`, `%USERPROFILE%` e `$env:LOCALAPPDATA` **non vengono
+espansi** dal batch. I percorsi relativi partono dalla directory di avvio.
+Su Windows non copiare letteralmente gli esempi Bash con `\` a fine riga:
+usare i comandi PowerShell su una riga o il suo continuatore backtick.
+Per scartare stdout lasciando visibile il progresso usare `> $null` in
+PowerShell e `>/dev/null` su Unix; `--quiet` nasconde il progresso, mai gli errori.
+Controllare `$LASTEXITCODE` in PowerShell oppure `$?` in Bash/Zsh subito dopo
+l'eseguibile: 0 successo, 1 errore, 130 annullamento.
+
+### Manutenzione delle dipendenze
 
 Le dipendenze sono bloccate in `packages.lock.json`: Aspose.Email 26.10.0,
 MailKit 5.0.0 e una sostituzione esplicita di
